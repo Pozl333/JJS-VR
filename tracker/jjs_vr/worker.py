@@ -52,9 +52,9 @@ from .models import ensure_model
 from .phone.vision import PhoneVisionWorker
 from .stereo import (
     C_FLIP,
-    norm_to_ray_xy,
     solve_stereo_calibration,
-    triangulate_ray_midpoint,
+    stereo_pair_cost,
+    triangulate_hand,
 )
 from .webcam import enhance_for_ai, open_best_camera
 from .win32 import get_mouse_in_roblox_window, key_down, lower_process_priority
@@ -106,7 +106,8 @@ class TrackerWorker(QThread):
                     "head_rel_pos": [(-HAND_HEAD_BASE[0] if s == "Left" else HAND_HEAD_BASE[0]), HAND_HEAD_BASE[1], HAND_HEAD_BASE[2]],
                     "head_rel_quat": [1.0, 0.0, 0.0, 0.0], "vel": [0.0, 0.0, 0.0],
                     "last_valid_z": HAND_HEAD_BASE[2], "last_valid_quat": [1.0, 0.0, 0.0, 0.0],
-                    "stereo_scale_k": None, "was_lost": True, "reentry_alpha": 1.0,
+                    "stereo_conf": 0.0, "space_cache": None, "pnp_pose": None,
+                    "was_lost": True, "reentry_alpha": 1.0,
                     "analog": (0.0, 0.0), "raw_joy": (0.0, 0.0, 0), "btns": (0, 0, 0),
                     "move_x": 0.0, "move_y": 0.0, "sprint": 0, "fly_dir": 0,
                 } for s in ("Left", "Right")}
@@ -207,6 +208,7 @@ class TrackerWorker(QThread):
                                 nlm, wlm = hand_res.hand_landmarks[i], hand_res.hand_world_landmarks[i]
                                 wpts = np.array([[lm.x, lm.y, lm.z] for lm in wlm], dtype=np.float64)
                                 obs_a_hands.append({"p9": (nlm[9].x, nlm[9].y), "lm5": [(nlm[k].x, nlm[k].y) for k in (0, 1, 5, 9, 17)],
+                                                    "lm_all": [(lm.x, lm.y) for lm in nlm],
                                                     "d09_m": float(np.linalg.norm(wpts[9] - wpts[0])), "d517_m": float(np.linalg.norm(wpts[17] - wpts[5]))})
                                 detected_items.append((-(nlm[9].x - last_face_cam[0]), hand_res.handedness[i][0].category_name, nlm, wlm, i))
                         cam_a_ring.append({"ts_ms": now_ms - 18.0, "hands": obs_a_hands})
@@ -251,16 +253,24 @@ class TrackerWorker(QThread):
                             a_ref = best_a_sync["hands"] if (len(best_a_sync["hands"]) == len(obs_a_hands) and abs(best_a_sync["ts_ms"] - p_obs["ts_ms"]) <= 70.0) else obs_a_hands
                             pairs = []
                             for ia, ha in enumerate(a_ref):
-                                uA = norm_to_ray_xy(ha["p9"][0], ha["p9"][1], w, h, 0.90, False)
                                 for ib, hb in enumerate(p_obs["hands"]):
-                                    p3, miss = triangulate_ray_midpoint(uA, norm_to_ray_xy(hb["p9"][0], hb["p9"][1], pw_b, ph_b, phone_f, True), R_AB, t_AB)
-                                    if p3 is not None and miss < 0.09: pairs.append((miss, ia, ib, float(p3[2])))
+                                    cost = stereo_pair_cost(ha, hb, w, h, pw_b, ph_b, R_AB, t_AB, phone_f)
+                                    if cost is not None:
+                                        pairs.append((cost, ia, ib))
                             pairs.sort(key=lambda x: x[0]); used_a, used_b = set(), set()
-                            for _, ia, ib, z_s in pairs:
+                            for _, ia, ib in pairs:
                                 if ia in used_a or ib in used_b: continue
                                 used_a.add(ia); used_b.add(ib)
-                                hb = p_obs["hands"][ib]
-                                matched_stereo[ia] = (clamp(z_s, 0.16, 1.50), hb["wlm"], hb["conf"])
+                                ha, hb = a_ref[ia], p_obs["hands"][ib]
+                                tri = triangulate_hand(ha, hb, w, h, pw_b, ph_b, R_AB, t_AB, phone_f)
+                                if tri is None:
+                                    continue
+                                matched_stereo[ia] = {
+                                    "z": clamp(tri["z"], 0.14, 1.80),
+                                    "conf": tri["conf"],
+                                    "wlm": hb["wlm"],
+                                    "wlm_conf": hb["conf"],
+                                }
 
                         assigned = []
                         if len(detected_items) == 2:
@@ -275,17 +285,17 @@ class TrackerWorker(QThread):
                         for side, nlm, wlm, ia in assigned:
                             st = hands[side]
                             st["move_x"] = st["move_y"] = 0.0; st["sprint"] = st["fly_dir"] = 0
-                            z_st, wlm_B, conf_B = matched_stereo.get(ia, (None, None, 0.0))
-                            palm_px_now = max(math.hypot((nlm[9].x - nlm[0].x) * w, (nlm[9].y - nlm[0].y) * h), 10.0)
-                            if z_st is not None:
+                            st["space_cache"] = None  # свежий PnP-расчёт для этого кадра
+                            match = matched_stereo.get(ia)
+                            if match is not None:
                                 stereo_used_cnt += 1
-                                z_filt = st["z_st_f"](z_st, now)
-                                st["stereo_scale_k"] = z_filt * palm_px_now
-                                z_final = z_filt
-                            elif st["stereo_scale_k"] is not None:
-                                z_final = clamp(st["stereo_scale_k"] / palm_px_now, 0.16, 1.50)
+                                z_st, st["stereo_conf"] = match["z"], match["conf"]
+                                wlm_B, conf_B = match["wlm"], match["wlm_conf"]
+                                z_final = st["z_st_f"](z_st, now)
                             else:
+                                st["stereo_conf"] = 0.0
                                 z_final = None
+                                wlm_B, conf_B = None, 0.0
 
                             res = analyze_unflipped_hand(nlm, wlm, side, w, h, last_face_cam, st["deb"], st, z_final, wlm_B, R_conv, conf_B, use_stereo_rot)
                             if capture_center: st["zero_rel_head"], st["q0_inv"] = res["rel_head_raw"][:], quat_conj_wxyz(res["raw_quat"])
@@ -351,6 +361,7 @@ class TrackerWorker(QThread):
                                 if st["last_seen"] > 0.0 and dt_lost <= HAND_LOSS_GRACE_SEC:
                                     if dt_lost > 0.18:
                                         st["was_lost"], st["joy_anchor"] = True, None
+                                        st["pnp_pose"] = None
                                     if dt_lost <= 0.25:
                                         st["vel"] = [v * math.exp(-8.0 * dt_frame) for v in st["vel"]]; pred = [p + v * dt_frame for p, v in zip(st["head_rel_pos"], st["vel"])]
                                     else:

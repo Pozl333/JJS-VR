@@ -10,6 +10,7 @@ import math
 import numpy as np
 
 from .config import MAX_ARM_LENGTH_M, PINCH_ON
+from .hand_space import estimate_mono_space, fuse_hand_depth, relative_to_head
 from .math3d import (
     clamp,
     nlerp_wxyz,
@@ -51,17 +52,24 @@ def compute_hand_rot_from_world(world_lm, side: str):
     return pts, np.column_stack([v_side, v_norm, v_z]), float(v_norm[2])
 def analyze_unflipped_hand(norm_lm, world_lm, side: str, w: int, h: int, face_cam, debouncers: dict, st_state: dict, z_stereo=None, wlm_B=None, R_conv=None, conf_B: float = 0.0, use_stereo_rot: bool = True):
     face_cx, face_cy, face_z_m = face_cam
-    p0, p9 = norm_lm[0], norm_lm[9]; palm_px = math.hypot((p9.x - p0.x) * w, (p9.y - p0.y) * h); fx = w * 0.90
+    p0, p9 = norm_lm[0], norm_lm[9]
     edge_min = min(min(norm_lm[i].x for i in (0, 5, 9, 17)), 1.0 - max(norm_lm[i].x for i in (0, 5, 9, 17)), min(norm_lm[i].y for i in (0, 5, 9, 17)), 1.0 - max(norm_lm[i].y for i in (0, 5, 9, 17)))
     edge_conf = clamp((edge_min - 0.01) / 0.04, 0.35, 1.0)
 
-    z_mono = clamp((fx * 0.09) / max(palm_px, 10.0), 0.16, 1.50)
-    z_hand = clamp(z_stereo, 0.16, 1.50) if z_stereo is not None else z_mono
+    # Метрическая глубина из 6DoF PnP (world landmarks), а не средний размер ладони.
+    mono = st_state.get("space_cache") if st_state is not None else None
+    if mono is None:
+        mono = estimate_mono_space(norm_lm, world_lm, w, h, st_state)
+        if st_state is not None:
+            st_state["space_cache"] = mono
+    z_mono = mono["z"]
+    z_hand, used_stereo = fuse_hand_depth(
+        z_mono, mono["conf"], z_stereo,
+        st_state.get("stereo_conf", 0.0) if st_state is not None else 0.0)
+    z_hand = clamp(z_hand, 0.14, 1.80)
 
-    # Стабильные X/Y относительно лица + точный 2-камерный Z
-    rel_x = -((p9.x - face_cx) * w) * z_hand / fx
-    rel_y = -((p9.y - face_cy) * h) * z_hand / fx
-    rel_z = z_hand - face_z_m
+    # X/Y/Z относительно головы: рука и лицо на своих глубинах (параллакс-коррекция)
+    rel_x, rel_y, rel_z = relative_to_head(p9.x, p9.y, z_hand, (face_cx, face_cy, face_z_m), w, h)
 
     pts, R_A, vnorm_z = compute_hand_rot_from_world(world_lm, side)
     fc_A = abs(vnorm_z)
@@ -124,5 +132,5 @@ def analyze_unflipped_hand(norm_lm, world_lm, side: str, w: int, h: int, face_ca
         prim_click = debouncers["prim"].update((float(np.linalg.norm(pts[4] - pts[16])) / palm_len < PINCH_ON) and ext(c_idx, r_idx))
         tag = "FIST" if (grip_val > 0.7 and trigger_val > 0.7) else ("POINT" if grip_val > 0.7 else ("PINCH" if trigger_val > 0.7 else ("BTN A/X" if prim_click else ("BTN B/Y" if sec_click else "OPEN"))))
 
-    return {"rel_head_raw": [rel_x, rel_y, rel_z], "raw_quat": quat, "edge_conf": edge_conf, "trigger": trigger_val, "grip": grip_val, "prim": prim_click, "sec": sec_click, "peace": is_peace, "horns": is_horns, "palm_in": palm_in, "tag": tag}
+    return {"rel_head_raw": [rel_x, rel_y, rel_z], "raw_quat": quat, "edge_conf": edge_conf, "mono_conf": mono["conf"], "used_stereo": used_stereo, "trigger": trigger_val, "grip": grip_val, "prim": prim_click, "sec": sec_click, "peace": is_peace, "horns": is_horns, "palm_in": palm_in, "tag": tag}
 

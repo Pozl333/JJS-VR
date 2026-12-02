@@ -66,7 +66,7 @@ class PhoneVisionWorker(threading.Thread):
                     for i in range(len(res.hand_landmarks)):
                         nlm, wlm = res.hand_landmarks[i], res.hand_world_landmarks[i]
                         ec_B = _edge_conf(nlm)
-                        hands_b.append({"p9": (nlm[9].x, nlm[9].y), "lm5": [(nlm[k].x, nlm[k].y) for k in (0, 1, 5, 9, 17)], "wlm": wlm, "conf": ec_B})
+                        hands_b.append({"p9": (nlm[9].x, nlm[9].y), "lm5": [(nlm[k].x, nlm[k].y) for k in (0, 1, 5, 9, 17)], "lm_all": [(lm.x, lm.y) for lm in nlm], "wlm": wlm, "conf": ec_B})
                         pxs = [(int(clamp(lm.x, 0, 1) * pw), int(clamp(lm.y, 0, 1) * ph)) for lm in nlm]
                         for a, b in HAND_CONNECTIONS: cv2.line(rgb, pxs[a], pxs[b], (56, 189, 248), 2)
                 with self.lock: self.latest_obs = {"ts_ms": cap_ms, "rx_time": time.perf_counter(), "w": pw, "h": ph, "hands": hands_b}
