@@ -55,8 +55,8 @@ class JJSGlassWindow(QWidget):
         self.dot = QLabel("●"); self.dot.setStyleSheet("color: #34D399; font-size: 11px; background: transparent;")
         title = QLabel("JJS VR  •  GLASS HUD v21"); title.setStyleSheet("color: rgba(248,250,255,245); font-size: 11.5px; font-weight: 700; letter-spacing: 0.5px; background: transparent;")
         self.pin_pill = GlassActionPill("📌 Поверх" if cfg.pinned else "📌 Обычн.", height=28); self.pin_pill.setFixedWidth(74); self.pin_pill.clicked.connect(self.toggle_pin)
-        min_pill = GlassActionPill("—", height=28); min_pill.setFixedWidth(28); min_pill.clicked.connect(self.showMinimized)
-        cls_pill = GlassActionPill("✕", height=28); cls_pill.setFixedWidth(28); cls_pill.clicked.connect(self.close)
+        min_pill = GlassActionPill("—", height=28); min_pill.setFixedWidth(28); min_pill.clicked.connect(self.hide_to_tray)
+        cls_pill = GlassActionPill("✕", height=28); cls_pill.setFixedWidth(28); cls_pill.clicked.connect(self.quit_app)
         top.addWidget(self.dot); top.addSpacing(4); top.addWidget(title); top.addStretch(); top.addWidget(self.pin_pill); top.addSpacing(4); top.addWidget(min_pill); top.addSpacing(4); top.addWidget(cls_pill)
         root.addLayout(top)
 
@@ -185,6 +185,11 @@ class JJSGlassWindow(QWidget):
         self.worker.state_synced.connect(self.sync_from_hotkeys)
         self.worker.error_signal.connect(self.viewport.show_error)
         self.worker.start()
+
+        # Трей + глобальный Insert: окно можно скрыть/вернуть из любого приложения.
+        from .shell import WindowShell
+        self.shell = WindowShell(self, QApplication.instance())
+        self._force_quit = False
 
     def _switch_tab(self, idx: int): self.tabs.setIndex(idx); self.stack.setCurrentIndex(idx)
 
@@ -384,7 +389,28 @@ class JJSGlassWindow(QWidget):
             used = {max(range(3), key=lambda k: abs(self._calib_head_rows[0][k]))} if (step == 8 and self._calib_head_rows[0] is not None) else set()
             for i, (lbl, ax, _) in enumerate(self.HEAD_OPTIONS): self.cal_dir_btns[i].setText(lbl); self.cal_dir_btns[i].setEnabled(ax not in used)
 
-    def showEvent(self, e): super().showEvent(e); enable_native_acrylic_glass(int(self.winId()))
+    def showEvent(self, e):
+        super().showEvent(e)
+        enable_native_acrylic_glass(int(self.winId()))
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape:
+            self.hide_to_tray()
+        else:
+            super().keyPressEvent(e)
+
+    def hide_to_tray(self):
+        if getattr(self, "shell", None) is not None:
+            self.shell.hide_to_tray()
+        else:
+            self.showMinimized()
+
+    def quit_app(self):
+        self._force_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def toggle_pin(self):
         with self.cfg.lock: self.cfg.pinned = not self.cfg.pinned; pin = self.cfg.pinned
@@ -442,6 +468,11 @@ class JJSGlassWindow(QWidget):
         p.setBrush(QBrush(gr)); p.setPen(QPen(QColor(255, 255, 255, 65), 1.0)); p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 16, 16)
 
     def closeEvent(self, e):
+        if not getattr(self, "_force_quit", False) and getattr(self, "shell", None) is not None:
+            # Крестик/Alt+F4 прячет в трей, а не убивает трекинг.
+            e.ignore()
+            self.hide_to_tray()
+            return
         with self.cfg.lock: self.cfg.game_calib_step = 0; self.cfg.stereo_calib_active = False; self.cfg.win_x, self.cfg.win_y = self.x(), self.y()
         self.cfg.save(); self.worker.stop(); self.bridge.stop(); super().closeEvent(e)
 
