@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Рантайм-файлы, модели, ключи SSL и конфиги трекера
+models/
+ssl/
+adb/
+settings.json
+tracker/models/
+tracker/ssl/
+tracker/adb/
+tracker/settings.json
+*.pem
+*.task
+*.zip
+patch_*.py
+push_to_github.py
+
+# Скачанный MSVC / Windows SDK (устанавливается через _portable_msvc/portable-msvc.py)
+_portable_msvc/msvc/
+
+# Артефакты сборки C++ драйвера
+.vs/
+x64/
+Debug/
+Release/
+build/
+driver/build/
+*.pdb
+*.ilk
+*.obj
+*.tlog
+*.log
+*.user
