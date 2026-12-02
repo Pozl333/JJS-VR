@@ -30,6 +30,8 @@
 | `ui/` | HUD-окно (`window.py`), вьюпорты (`viewports.py`), виджеты (`widgets.py`) |
 
 ## Быстрый старт
+
+**Для новичков: [БЫСТРЫЙ_СТАРТ.md](БЫСТРЫЙ_СТАРТ.md)** — пошаговая инструкция «для тех, кто вообще не шарит».
 ```bash
 pip install -r requirements.txt
 python tracker/jjs_vr_tracker.py
